@@ -25,31 +25,48 @@ New-Item -ItemType Directory -Force -Path $classes, $dexDir | Out-Null
 
 function Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 
-# 1. 链接资源，生成未签名的 APK 骨架
-Step '1/6 aapt2 link'
+# 1. 编译并链接资源，生成未签名的 APK 骨架
+Step '1/6 aapt2 compile + link'
+$res = Join-Path $root 'res'
+$flat = Join-Path $build 'res.zip'
+$linkArgs = @(
+    'link',
+    '-o', (Join-Path $build 'unsigned.apk'),
+    '--manifest', (Join-Path $root 'AndroidManifest.xml'),
+    '-I', $aj,
+    '--min-sdk-version', '26',
+    '--target-sdk-version', '33',
+    '--version-code', '1',
+    '--version-name', '1.0'
+)
+if (Test-Path $res) {
+    & (Join-Path $bt 'aapt2.exe') compile --dir $res -o $flat
+    if ($LASTEXITCODE -ne 0) { throw "aapt2 compile 失败" }
+    $linkArgs += @($flat)
+}
 $unsigned = Join-Path $build 'unsigned.apk'
-& (Join-Path $bt 'aapt2.exe') link `
-    -o $unsigned `
-    --manifest (Join-Path $root 'AndroidManifest.xml') `
-    -I $aj `
-    --min-sdk-version 26 `
-    --target-sdk-version 33 `
-    --version-code 1 `
-    --version-name '1.0'
+& (Join-Path $bt 'aapt2.exe') @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
 
 # 2. 编译 Java
 Step '2/6 javac'
 $src = Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+$ErrorActionPreference = 'Continue'
 & javac --release 11 -encoding UTF-8 -cp $aj -d $classes @src 2>&1 | ForEach-Object { "  $_" }
-if ($LASTEXITCODE -ne 0) { throw "javac 失败" }
+$javacExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($javacExit -ne 0) { throw "javac 失败" }
 Write-Host ("  编译成功: " + (Get-ChildItem $classes -Recurse -Filter *.class).Count + " 个 class")
 
 # 3. dex
 Step '3/6 d8'
 $classFiles = Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object { $_.FullName }
+$ErrorActionPreference = 'Continue'
 & (Join-Path $bt 'd8.bat') --lib $aj --min-api 26 --output $dexDir @classFiles 2>&1 |
     Where-Object { $_ -notmatch '^Warning: |missing class' } | ForEach-Object { "  $_" }
+$d8Exit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($d8Exit -ne 0) { throw "d8 失败" }
 $dex = Join-Path $dexDir 'classes.dex'
 if (-not (Test-Path $dex)) { throw "d8 没有生成 classes.dex" }
 Write-Host ("  classes.dex: " + [math]::Round((Get-Item $dex).Length/1KB, 1) + " KB")
